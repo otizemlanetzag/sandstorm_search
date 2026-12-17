@@ -148,11 +148,21 @@
     }
 
     try {
+      let lastProgressCount = 0;
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         const chunk = decoder.decode(value, { stream: true });
         for (let i = 0; i < chunk.length; i++) consume(chunk[i]);
+
+        // Yield to the browser between network chunks so typing and rendering stay responsive.
+        if (searchRecords.length - lastProgressCount >= 500) {
+          lastProgressCount = searchRecords.length;
+          if (searchInput.value.trim()) filterData();
+          setStatus('Loading database… ' + searchRecords.length.toLocaleString() +
+            ' records indexed so far. You can already search these results.');
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
       }
       const tail = decoder.decode();
       for (let i = 0; i < tail.length; i++) consume(tail[i]);
@@ -287,8 +297,7 @@
       ' in ' + loadedFiles + ' loaded file' + (loadedFiles === 1 ? '' : 's') + '.');
   }
 
-  searchForm.addEventListener('submit', event => {
-    event.preventDefault();
+  function saveSearchInUrl() {
     const url = new URL(window.location.href);
     const query = searchInput.value.trim();
     for (const key of Array.from(url.searchParams.keys())) {
@@ -296,6 +305,17 @@
     }
     if (query) url.searchParams.set('q', query);
     window.history.replaceState({}, '', url);
+  }
+
+  searchForm.addEventListener('submit', event => {
+    event.preventDefault();
+    saveSearchInUrl();
+    filterData();
+  });
+
+  // Show matches as soon as records arrive, without requiring another Enter press.
+  searchInput.addEventListener('input', () => {
+    saveSearchInUrl();
     filterData();
   });
 
