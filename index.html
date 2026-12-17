@@ -59,8 +59,6 @@
   let loadedFiles = 0;
   let loadErrors = 0;
   let isLoadingFile = false;
-  let prefetchPromise = null;
-  let prefetchIndex = -1;
 
   function getQueryParameter() {
     const params = new URLSearchParams(window.location.search);
@@ -75,29 +73,6 @@
     statusEl.style.color = isError ? '#b33939' : '#8c7b64';
   }
 
-  function parseCSV(text) {
-    const rows = [];
-    let row = [], cell = '', quoted = false;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === '"') {
-        if (quoted && text[i + 1] === '"') { cell += '"'; i++; }
-        else quoted = !quoted;
-      } else if (ch === ',' && !quoted) {
-        row.push(cell.trim()); cell = '';
-      } else if ((ch === '\n' || ch === '\r') && !quoted) {
-        if (ch === '\r' && text[i + 1] === '\n') i++;
-        row.push(cell.trim()); cell = '';
-        if (row.some(value => value !== '')) rows.push(row);
-        row = [];
-      } else {
-        cell += ch;
-      }
-    }
-    row.push(cell.trim());
-    if (row.some(value => value !== '')) rows.push(row);
-    return rows;
-  }
 
   function extractUrl(row) {
     for (const value of row) {
@@ -112,76 +87,87 @@
     return '';
   }
 
-  function indexCsv(csvText, source) {
-    const rows = parseCSV(csvText);
-    if (!rows.length) return;
+  async function indexCsvStream(compressedStream, source) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser does not support gzip decompression. Please use a recent browser.');
+    }
+    const reader = compressedStream
+      .pipeThrough(new DecompressionStream('gzip'))
+      .getReader();
+    const decoder = new TextDecoder();
+    let row = [], cell = '', quoted = false, firstRow = true;
+    let pendingQuote = false;
 
-    // Skip a header row when the file has multiple rows, matching the old CSV behavior.
-    const dataRows = rows.length > 1 ? rows.slice(1) : rows;
-    for (const row of dataRows) {
-      const url = extractUrl(row);
-      const text = row
-        .filter(value => !/https?:\/\//i.test(value))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+    function finishRow() {
+      row.push(cell.trim());
+      cell = '';
+      if (firstRow) { firstRow = false; row = []; return; }
+      let url = '';
+      let text = '';
+      for (const value of row) {
+        if (!url) {
+          const match = value.match(/https?:\/\/[^\s"'<>|,]+/i);
+          if (match) {
+            try {
+              const parsed = new URL(match[0]);
+              if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.href;
+            } catch (_) {}
+          }
+        }
+        if (!/https?:\/\//i.test(value)) text += (text ? ' ' : '') + value;
+      }
+      text = text.replace(/\s+/g, ' ').trim();
       if (text || url) {
         const displayText = text || url;
-        searchRecords.push({ text: displayText, searchText: (displayText + ' ' + url).toLocaleLowerCase(), url, source });
+        searchRecords.push({ text: displayText, searchText: (displayText + ' ' + url).toLowerCase(), url, source });
       }
+      row = [];
     }
-  }
 
-  async function decompressGzip(buffer) {
-    if (typeof DecompressionStream === 'undefined') {
-      throw new Error('This browser does not support gzip decompression. Please use a recent version of Chrome, Edge, Firefox or Safari.');
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        for (let i = 0; i < chunk.length; i++) {
+          const ch = chunk[i];
+          if (ch === '"') {
+            if (quoted && chunk[i + 1] === '"') { cell += '"'; i++; }
+            else quoted = !quoted;
+          } else if (ch === ',' && !quoted) {
+            row.push(cell.trim()); cell = '';
+          } else if ((ch === '\n' || ch === '\r') && !quoted) {
+            if (ch === '\r' && chunk[i + 1] === '\n') i++;
+            finishRow();
+          } else {
+            cell += ch;
+          }
+        }
+      }
+      cell += decoder.decode();
+      if (cell || row.length) finishRow();
+    } finally {
+      reader.releaseLock();
     }
-    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
-    return await new Response(stream).text();
   }
 
   function encodeRepoPath(path) {
     return path.split('/').map(encodeURIComponent).join('/');
   }
 
-  async function fetchCompressedFile(file) {
+  async function loadOneFile(file, index) {
     const url = HF_FILES + encodeRepoPath(file);
     const response = await fetch(url);
     if (!response.ok) throw new Error(file + ' (HTTP ' + response.status + ')');
-    return await response.arrayBuffer();
-  }
-
-  function prefetchNextFile() {
-    if (prefetchPromise || nextFileIndex >= files.length) return;
-    const index = nextFileIndex;
-    prefetchIndex = index;
-    prefetchPromise = fetchCompressedFile(files[index]).catch(error => {
-      prefetchPromise = null;
-      prefetchIndex = -1;
-      throw error;
-    });
-  }
-
-  async function loadOneFile(file, index) {
-    let compressed;
-    if (prefetchPromise && prefetchIndex === index) {
-      compressed = await prefetchPromise;
-      prefetchPromise = null;
-      prefetchIndex = -1;
-    } else {
-      compressed = await fetchCompressedFile(file);
-    }
-    const url = HF_FILES + encodeRepoPath(file);
-    const csvText = await decompressGzip(compressed);
-    indexCsv(csvText, url);
+    if (!response.body) throw new Error('Streaming downloads are not supported by this browser.');
+    await indexCsvStream(response.body, url);
     loadedFiles++;
   }
-
   function updateLoadMoreButton() {
     const hasMore = nextFileIndex < files.length;
     loadMoreButton.style.display = hasMore ? 'block' : 'none';
     loadMoreButton.disabled = isLoadingFile;
-    loadMoreButton.textContent = isLoadingFile ? 'Loading…' : 'Load more' + (prefetchPromise ? ' (ready soon)' : '');
+    loadMoreButton.textContent = isLoadingFile ? 'Loading…' : 'Load more';
   }
 
   async function loadNextFile() {
@@ -192,7 +178,6 @@
     const file = files[index];
     try {
       await loadOneFile(file, index);
-      prefetchNextFile();
       if (searchInput.value.trim()) filterData();
       else showResults([]);
       setStatus('Loaded ' + loadedFiles + ' of ' + files.length + ' files · ' +
