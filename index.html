@@ -258,11 +258,16 @@
       return;
     }
     const terms = query.split(/\s+/).filter(Boolean);
-    const results = searchRecords.filter(record => {
-      return terms.every(term => record.searchText.includes(term));
-    });
+    const results = [];
+    for (const record of searchRecords) {
+      if (terms.every(term => record.searchText.includes(term))) {
+        results.push(record);
+        if (results.length >= 100) break;
+      }
+    }
     showResults(results);
-    setStatus(results.length + ' matching result' + (results.length === 1 ? '' : 's') + ' in ' + loadedFiles + ' loaded file' + (loadedFiles === 1 ? '' : 's') + '.');
+    setStatus((results.length === 100 ? 'Showing first 100 matches' : results.length + ' matching result' + (results.length === 1 ? '' : 's')) +
+      ' in ' + loadedFiles + ' loaded file' + (loadedFiles === 1 ? '' : 's') + '.');
   }
 
   searchForm.addEventListener('submit', event => {
