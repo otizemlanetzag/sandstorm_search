@@ -94,7 +94,7 @@
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let row = [], cell = '', quoted = false, firstRow = true;
-    let pendingQuote = false, skipNextLF = false;
+    let quotePending = false, skipLF = false;
 
     function finishRow() {
       row.push(cell.trim());
@@ -104,7 +104,7 @@
       let text = '';
       for (const value of row) {
         if (!url) {
-          const match = value.match(/https?:\\/\\/[^\\s"'<>|,]+/i);
+          const match = value.match(/https?:\/\/[^\s"'<>|,]+/i);
           if (match) {
             try {
               const parsed = new URL(match[0]);
@@ -112,9 +112,9 @@
             } catch (_) {}
           }
         }
-        if (!/https?:\\/\\//i.test(value)) text += (text ? ' ' : '') + value;
+        if (!/https?:\/\//i.test(value)) text += (text ? ' ' : '') + value;
       }
-      text = text.replace(/\\s+/g, ' ').trim();
+      text = text.replace(/\s+/g, ' ').trim();
       if (text || url) {
         const displayText = text || url;
         searchRecords.push({ text: displayText, searchText: (displayText + ' ' + url).toLowerCase(), url, source });
@@ -123,24 +123,24 @@
     }
 
     function consume(ch) {
-      if (skipNextLF) {
-        skipNextLF = false;
-        if (ch === '\\n') return;
+      if (skipLF) {
+        skipLF = false;
+        if (ch === '\n') return;
       }
-      if (pendingQuote) {
-        pendingQuote = false;
+      if (quotePending) {
+        quotePending = false;
         if (ch === '"') { cell += '"'; return; }
         quoted = false;
       }
       if (ch === '"') {
-        if (quoted) pendingQuote = true;
+        if (quoted) quotePending = true;
         else if (cell.length === 0) quoted = true;
         else cell += ch;
       } else if (ch === ',' && !quoted) {
         row.push(cell.trim()); cell = '';
-      } else if (ch === '\\r' && !quoted) {
-        finishRow(); skipNextLF = true;
-      } else if (ch === '\\n' && !quoted) {
+      } else if (ch === '\r' && !quoted) {
+        finishRow(); skipLF = true;
+      } else if (ch === '\n' && !quoted) {
         finishRow();
       } else {
         cell += ch;
@@ -156,7 +156,7 @@
       }
       const tail = decoder.decode();
       for (let i = 0; i < tail.length; i++) consume(tail[i]);
-      if (pendingQuote) { pendingQuote = false; quoted = false; }
+      if (quotePending) { quotePending = false; quoted = false; }
       if (cell || row.length) finishRow();
     } finally {
       reader.releaseLock();
@@ -172,7 +172,9 @@
     const response = await fetch(url);
     if (!response.ok) throw new Error(file + ' (HTTP ' + response.status + ')');
     if (!response.body) throw new Error('Streaming downloads are not supported by this browser.');
-    const compressed = file.toLowerCase().endsWith('.gz');\n    if (compressed && typeof DecompressionStream === 'undefined') throw new Error('This browser does not support gzip decompression.');\n    await indexCsvStream(response.body, url, compressed);
+    const compressed = file.toLowerCase().endsWith('.gz');
+    if (compressed && typeof DecompressionStream === 'undefined') throw new Error('This browser does not support gzip decompression.');
+    await indexCsvStream(response.body, url, compressed);
     loadedFiles++;
   }
   function updateLoadMoreButton() {
@@ -210,13 +212,16 @@
     const response = await fetch(HF_API, { headers: { Accept: 'application/json' }, cache: 'no-cache' });
     if (!response.ok) throw new Error('Could not access the Hugging Face dataset (HTTP ' + response.status + ').');
     const metadata = await response.json();
-    files = (metadata.siblings || [])
+    const availableFiles = (metadata.siblings || [])
       .map(item => item.rfilename)
-      .filter(name => typeof name === 'string' && name.toLowerCase().endsWith('.gz'));
+      .filter(name => typeof name === 'string');
+    const csvFiles = availableFiles.filter(name => name.toLowerCase().endsWith('.csv'));
+    const gzipFiles = availableFiles.filter(name => name.toLowerCase().endsWith('.csv.gz') || name.toLowerCase().endsWith('.gz'));
+    files = csvFiles.length ? csvFiles : gzipFiles;
 
-    if (!files.length) throw new Error('No .gz files were found in the Hugging Face dataset.');
+    if (!files.length) throw new Error('No .csv or .gz database files were found in the Hugging Face dataset.');
 
-    setStatus('Found ' + files.length + ' compressed files. Loading the first file…');
+    setStatus('Found ' + files.length + (csvFiles.length ? ' CSV files' : ' compressed files') + '. Loading the first file…');
     updateLoadMoreButton();
     await loadNextFile();
   }
