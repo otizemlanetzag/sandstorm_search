@@ -87,16 +87,14 @@
     return '';
   }
 
-  async function indexCsvStream(compressedStream, source) {
-    if (typeof DecompressionStream === 'undefined') {
-      throw new Error('This browser does not support gzip decompression. Please use a recent browser.');
-    }
-    const reader = compressedStream
-      .pipeThrough(new DecompressionStream('gzip'))
-      .getReader();
+  async function indexCsvStream(inputStream, source, compressed = false) {
+    const stream = compressed
+      ? inputStream.pipeThrough(new DecompressionStream('gzip'))
+      : inputStream;
+    const reader = stream.getReader();
     const decoder = new TextDecoder();
     let row = [], cell = '', quoted = false, firstRow = true;
-    let pendingQuote = false;
+    let pendingQuote = false, skipNextLF = false;
 
     function finishRow() {
       row.push(cell.trim());
@@ -106,7 +104,7 @@
       let text = '';
       for (const value of row) {
         if (!url) {
-          const match = value.match(/https?:\/\/[^\s"'<>|,]+/i);
+          const match = value.match(/https?:\\/\\/[^\\s"'<>|,]+/i);
           if (match) {
             try {
               const parsed = new URL(match[0]);
@@ -114,9 +112,9 @@
             } catch (_) {}
           }
         }
-        if (!/https?:\/\//i.test(value)) text += (text ? ' ' : '') + value;
+        if (!/https?:\\/\\//i.test(value)) text += (text ? ' ' : '') + value;
       }
-      text = text.replace(/\s+/g, ' ').trim();
+      text = text.replace(/\\s+/g, ' ').trim();
       if (text || url) {
         const displayText = text || url;
         searchRecords.push({ text: displayText, searchText: (displayText + ' ' + url).toLowerCase(), url, source });
@@ -124,27 +122,41 @@
       row = [];
     }
 
+    function consume(ch) {
+      if (skipNextLF) {
+        skipNextLF = false;
+        if (ch === '\\n') return;
+      }
+      if (pendingQuote) {
+        pendingQuote = false;
+        if (ch === '"') { cell += '"'; return; }
+        quoted = false;
+      }
+      if (ch === '"') {
+        if (quoted) pendingQuote = true;
+        else if (cell.length === 0) quoted = true;
+        else cell += ch;
+      } else if (ch === ',' && !quoted) {
+        row.push(cell.trim()); cell = '';
+      } else if (ch === '\\r' && !quoted) {
+        finishRow(); skipNextLF = true;
+      } else if (ch === '\\n' && !quoted) {
+        finishRow();
+      } else {
+        cell += ch;
+      }
+    }
+
     try {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         const chunk = decoder.decode(value, { stream: true });
-        for (let i = 0; i < chunk.length; i++) {
-          const ch = chunk[i];
-          if (ch === '"') {
-            if (quoted && chunk[i + 1] === '"') { cell += '"'; i++; }
-            else quoted = !quoted;
-          } else if (ch === ',' && !quoted) {
-            row.push(cell.trim()); cell = '';
-          } else if ((ch === '\n' || ch === '\r') && !quoted) {
-            if (ch === '\r' && chunk[i + 1] === '\n') i++;
-            finishRow();
-          } else {
-            cell += ch;
-          }
-        }
+        for (let i = 0; i < chunk.length; i++) consume(chunk[i]);
       }
-      cell += decoder.decode();
+      const tail = decoder.decode();
+      for (let i = 0; i < tail.length; i++) consume(tail[i]);
+      if (pendingQuote) { pendingQuote = false; quoted = false; }
       if (cell || row.length) finishRow();
     } finally {
       reader.releaseLock();
@@ -160,7 +172,7 @@
     const response = await fetch(url);
     if (!response.ok) throw new Error(file + ' (HTTP ' + response.status + ')');
     if (!response.body) throw new Error('Streaming downloads are not supported by this browser.');
-    await indexCsvStream(response.body, url);
+    const compressed = file.toLowerCase().endsWith('.gz');\n    if (compressed && typeof DecompressionStream === 'undefined') throw new Error('This browser does not support gzip decompression.');\n    await indexCsvStream(response.body, url, compressed);
     loadedFiles++;
   }
   function updateLoadMoreButton() {
