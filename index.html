@@ -94,12 +94,23 @@
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let row = [], cell = '', quoted = false, firstRow = true;
+    let headers = [];
+    let titleIndex = -1;
     let quotePending = false, skipLF = false;
 
     function finishRow() {
       row.push(cell.trim());
       cell = '';
-      if (firstRow) { firstRow = false; row = []; return; }
+      if (firstRow) {
+        firstRow = false;
+        headers = row.map(value => value.trim().toLowerCase().replace(/[\s-]+/g, '_'));
+        titleIndex = headers.findIndex(name => /^(title|page_title|name|page_name|heading)$/.test(name));
+        if (titleIndex < 0) {
+          titleIndex = headers.findIndex(name => !/^(url|link|address)$/.test(name));
+        }
+        row = [];
+        return;
+      }
       let url = '';
       let text = '';
       for (const value of row) {
@@ -115,9 +126,17 @@
         if (!/https?:\/\//i.test(value)) text += (text ? ' ' : '') + value;
       }
       text = text.replace(/\s+/g, ' ').trim();
+      const title = titleIndex >= 0 && row[titleIndex] ? row[titleIndex].trim() : '';
       if (text || url) {
         const displayText = text || url;
-        searchRecords.push({ text: displayText, searchText: (displayText + ' ' + url).toLowerCase(), url, source });
+        searchRecords.push({
+          title,
+          text: displayText,
+          searchText: (displayText + ' ' + title + ' ' + url).toLowerCase(),
+          titleSearchText: title.toLowerCase(),
+          url,
+          source
+        });
       }
       row = [];
     }
@@ -252,7 +271,7 @@
         const td = document.createElement('td');
         const title = document.createElement('span');
         title.className = 'result-title';
-        title.textContent = result.text || result.url || 'Untitled result';
+        title.textContent = result.title || result.text || result.url || 'Untitled result';
         if (result.url) {
           const link = document.createElement('a');
           link.className = 'result-link';
@@ -285,13 +304,16 @@
       return;
     }
     const terms = query.split(/\s+/).filter(Boolean);
-    const results = [];
+    const matches = [];
     for (const record of searchRecords) {
       if (terms.every(term => record.searchText.includes(term))) {
-        results.push(record);
-        if (results.length >= 100) break;
+        const titleMatches = terms.filter(term => record.titleSearchText && record.titleSearchText.includes(term)).length;
+        matches.push({ record, titleMatches });
       }
     }
+    // Pages whose titles contain more of the query terms rank first.
+    matches.sort((a, b) => b.titleMatches - a.titleMatches);
+    const results = matches.slice(0, 100).map(match => match.record);
     showResults(results);
     setStatus((results.length === 100 ? 'Showing first 100 matches' : results.length + ' matching result' + (results.length === 1 ? '' : 's')) +
       ' in ' + loadedFiles + ' loaded file' + (loadedFiles === 1 ? '' : 's') + '.');
