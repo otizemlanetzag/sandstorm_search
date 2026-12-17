@@ -59,7 +59,8 @@
   let loadedFiles = 0;
   let loadErrors = 0;
   let isLoadingFile = false;
-  let cacheStore = null;
+  let prefetchPromise = null;
+  let prefetchIndex = -1;
 
   function getQueryParameter() {
     const params = new URLSearchParams(window.location.search);
@@ -143,11 +144,34 @@
     return path.split('/').map(encodeURIComponent).join('/');
   }
 
-  async function loadOneFile(file) {
+  async function fetchCompressedFile(file) {
     const url = HF_FILES + encodeRepoPath(file);
     const response = await fetch(url);
     if (!response.ok) throw new Error(file + ' (HTTP ' + response.status + ')');
-    const compressed = await response.arrayBuffer();
+    return await response.arrayBuffer();
+  }
+
+  function prefetchNextFile() {
+    if (prefetchPromise || nextFileIndex >= files.length) return;
+    const index = nextFileIndex;
+    prefetchIndex = index;
+    prefetchPromise = fetchCompressedFile(files[index]).catch(error => {
+      prefetchPromise = null;
+      prefetchIndex = -1;
+      throw error;
+    });
+  }
+
+  async function loadOneFile(file, index) {
+    let compressed;
+    if (prefetchPromise && prefetchIndex === index) {
+      compressed = await prefetchPromise;
+      prefetchPromise = null;
+      prefetchIndex = -1;
+    } else {
+      compressed = await fetchCompressedFile(file);
+    }
+    const url = HF_FILES + encodeRepoPath(file);
     const csvText = await decompressGzip(compressed);
     indexCsv(csvText, url);
     loadedFiles++;
@@ -157,16 +181,18 @@
     const hasMore = nextFileIndex < files.length;
     loadMoreButton.style.display = hasMore ? 'block' : 'none';
     loadMoreButton.disabled = isLoadingFile;
-    loadMoreButton.textContent = isLoadingFile ? 'Loading…' : 'Load more';
+    loadMoreButton.textContent = isLoadingFile ? 'Loading…' : 'Load more' + (prefetchPromise ? ' (ready soon)' : '');
   }
 
   async function loadNextFile() {
     if (isLoadingFile || nextFileIndex >= files.length) return;
     isLoadingFile = true;
     updateLoadMoreButton();
-    const file = files[nextFileIndex++];
+    const index = nextFileIndex++;
+    const file = files[index];
     try {
-      await loadOneFile(file);
+      await loadOneFile(file, index);
+      prefetchNextFile();
       if (searchInput.value.trim()) filterData();
       else showResults([]);
       setStatus('Loaded ' + loadedFiles + ' of ' + files.length + ' files · ' +
@@ -184,9 +210,6 @@
 
   async function loadDatabase() {
     setStatus('Getting the list of database files from Hugging Face…');
-    if ('caches' in window) {
-      try { cacheStore = await caches.open('sandstorm-search-database-v2'); } catch (_) {}
-    }
     const response = await fetch(HF_API, { headers: { Accept: 'application/json' }, cache: 'no-cache' });
     if (!response.ok) throw new Error('Could not access the Hugging Face dataset (HTTP ' + response.status + ').');
     const metadata = await response.json();
@@ -212,7 +235,7 @@
       tr.appendChild(td);
       fragment.appendChild(tr);
     } else {
-      for (const result of results) {
+      for (const result of results.slice(0, 100)) {
         const tr = document.createElement('tr');
         const td = document.createElement('td');
         const title = document.createElement('span');
