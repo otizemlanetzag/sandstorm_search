@@ -60,6 +60,12 @@
   let loadErrors = 0;
   let isLoadingFile = false;
 
+  const aiChatLink = document.getElementById('aiChatLink');
+
+  function updateAiChatLink() {
+    aiChatLink.href = 'https://chat.sakana.ai/?prompt=' + encodeURIComponent(searchInput.value.trim());
+  }
+
   function getQueryParameter() {
     const params = new URLSearchParams(window.location.search);
     for (const [key, value] of params.entries()) {
@@ -332,22 +338,25 @@
   searchForm.addEventListener('submit', event => {
     event.preventDefault();
     saveSearchInUrl();
+    updateAiChatLink();
     filterData();
   });
 
   // Show matches as soon as records arrive, without requiring another Enter press.
   searchInput.addEventListener('input', () => {
     saveSearchInUrl();
+    updateAiChatLink();
     filterData();
   });
 
   loadMoreButton.addEventListener('click', loadNextFile);
   searchInput.value = getQueryParameter();
+  updateAiChatLink();
   loadDatabase().catch(error => {
     setStatus(error.message || 'Could not load the search database.', true);
   });
 </script>
   <a href="https://github.com/otizemlanetzag/sandstorm_search">github</a>
-  <a href="https://chat.sakana.ai">ai chat</a>
+  <a id="aiChatLink" href="https://chat.sakana.ai/?prompt=">ai chat</a>
 </body>
 </html>
