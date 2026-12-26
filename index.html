@@ -55,6 +55,8 @@
   const tableBody = document.getElementById('tableBody');
   const loadMoreButton = document.getElementById('loadMore');
   let searchRecords = [];
+  const seenRecordKeys = new Set();
+  let duplicateRecordsSkipped = 0;
   let files = [];
   let nextFileIndex = 0;
   let loadedFiles = 0;
@@ -92,6 +94,26 @@
       }
     }
     return '';
+  }
+
+  function getRecordKey(title, text, url) {
+    if (url) {
+      try {
+        const parsed = new URL(url);
+        parsed.hash = '';
+        parsed.hostname = parsed.hostname.toLowerCase();
+        if ((parsed.protocol === 'https:' && parsed.port === '443') ||
+            (parsed.protocol === 'http:' && parsed.port === '80')) parsed.port = '';
+        for (const key of Array.from(parsed.searchParams.keys())) {
+          if (/^(utm_.*|fbclid|gclid|dclid|mc_cid|mc_eid|ref_src)$/i.test(key)) parsed.searchParams.delete(key);
+        }
+        parsed.searchParams.sort();
+        if (parsed.pathname.length > 1) parsed.pathname = parsed.pathname.replace(/\\/+$/, '');
+        return 'url:' + parsed.href;
+      } catch (_) {}
+    }
+    const normalize = value => (value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+    return 'text:' + normalize(title) + '|' + normalize(text);
   }
 
   async function indexCsvStream(inputStream, source, compressed = false) {
@@ -136,14 +158,20 @@
       const title = titleIndex >= 0 && row[titleIndex] ? row[titleIndex].trim() : '';
       if (text || url) {
         const displayText = text || url;
-        searchRecords.push({
-          title,
-          text: displayText,
-          searchText: (displayText + ' ' + title + ' ' + url).toLowerCase(),
-          titleSearchText: title.toLowerCase(),
-          url,
-          source
-        });
+        const recordKey = getRecordKey(title, displayText, url);
+        if (seenRecordKeys.has(recordKey)) {
+          duplicateRecordsSkipped++;
+        } else {
+          seenRecordKeys.add(recordKey);
+          searchRecords.push({
+            title,
+            text: displayText,
+            searchText: (displayText + ' ' + title + ' ' + url).toLowerCase(),
+            titleSearchText: title.toLowerCase(),
+            url,
+            source
+          });
+        }
       }
       row = [];
     }
@@ -231,7 +259,7 @@
       if (searchInput.value.trim()) filterData();
       else showResults([]);
       setStatus('Loaded ' + loadedFiles + ' of ' + files.length + ' files · ' +
-        searchRecords.length.toLocaleString() + ' records. ' +
+        searchRecords.length.toLocaleString() + ' unique records · ' + duplicateRecordsSkipped.toLocaleString() + ' duplicates skipped. ' +
         (nextFileIndex < files.length ? 'Load the next file to see more results.' : 'All files loaded.'));
     } catch (error) {
       loadErrors++;
@@ -323,7 +351,8 @@
     const results = matches.slice(0, 100).map(match => match.record);
     showResults(results);
     setStatus((results.length === 100 ? 'Showing first 100 matches' : results.length + ' matching result' + (results.length === 1 ? '' : 's')) +
-      ' in ' + loadedFiles + ' loaded file' + (loadedFiles === 1 ? '' : 's') + '.');
+      ' in ' + loadedFiles + ' loaded file' + (loadedFiles === 1 ? '' : 's') +
+      ' · ' + duplicateRecordsSkipped.toLocaleString() + ' duplicates skipped.');
   }
 
   function saveSearchInUrl() {
