@@ -362,7 +362,7 @@
       if (key.toLowerCase() === 'q') url.searchParams.delete(key);
     }
     if (query) url.searchParams.set('q', query);
-    window.history.replaceState({}, '', url);
+    window.history.replaceState({}, '', url.toString());
   }
 
   searchForm.addEventListener('submit', event => {
@@ -372,11 +372,16 @@
     filterData();
   });
 
-  // Show matches as soon as records arrive, without requiring another Enter press.
+  // Keep typing responsive: do not scan and sort the entire database on every keystroke.
+  let searchDebounceTimer = null;
   searchInput.addEventListener('input', () => {
-    saveSearchInUrl();
     updateAiChatLink();
-    filterData();
+    if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      saveSearchInUrl();
+      filterData();
+      searchDebounceTimer = null;
+    }, 300);
   });
 
   loadMoreButton.addEventListener('click', loadNextFile);
