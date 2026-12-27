@@ -212,7 +212,6 @@
         // Yield to the browser between network chunks so typing and rendering stay responsive.
         if (searchRecords.length - lastProgressCount >= 500) {
           lastProgressCount = searchRecords.length;
-          if (searchInput.value.trim()) filterData();
           setStatus('Loading database… ' + searchRecords.length.toLocaleString() +
             ' records indexed so far. You can already search these results.');
           await new Promise(resolve => setTimeout(resolve, 0));
@@ -372,17 +371,9 @@
     filterData();
   });
 
-  // Keep typing responsive: do not scan and sort the entire database on every keystroke.
-  let searchDebounceTimer = null;
-  searchInput.addEventListener('input', () => {
-    updateAiChatLink();
-    if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = setTimeout(() => {
-      saveSearchInUrl();
-      filterData();
-      searchDebounceTimer = null;
-    }, 300);
-  });
+  // Typing only updates the AI link. Search runs on Enter so large indexes
+  // cannot interrupt typing or make the input appear to clear.
+  searchInput.addEventListener('input', updateAiChatLink);
 
   loadMoreButton.addEventListener('click', loadNextFile);
   searchInput.value = getQueryParameter();
